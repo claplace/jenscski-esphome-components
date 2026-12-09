@@ -11,6 +11,15 @@ namespace esphome
 
         void AW9523FloatOutputChannel::write_state(float state)
         {
+            // set_level() has already applied inversion. Scale the logical level
+            // first, then reapply inversion, matching the old max_power_ order.
+            if (this->is_inverted())
+                state = 1.0f - state;
+            state *= this->current_scale_;
+            if (this->is_inverted())
+                state = 1.0f - state;
+            state = clamp(state, 0.0f, 1.0f);
+
             const float duty_rounded = roundf(state * 0xff);
             auto duty = static_cast<uint8_t>(duty_rounded);
 
@@ -19,14 +28,15 @@ namespace esphome
 
         void AW9523FloatOutputChannel::setup()
         {
-            if (this->max_current_ > this->parent_->get_max_current())
+            const float chip_max = this->parent_->get_max_current();
+            if (chip_max > 0.0f && this->max_current_ > chip_max)
             {
                 ESP_LOGW(TAG, "Configured current %.2fmA is exceeding global max current %.2fmA",
-                         this->max_current_, this->parent_->get_max_current());
-                this->max_current_ = this->parent_->get_max_current();
+                         this->max_current_, chip_max);
+                this->max_current_ = chip_max;
             }
 
-            this->max_power_ = this->max_current_ / this->parent_->get_max_current();
+            this->current_scale_ = chip_max > 0.0f ? this->max_current_ / chip_max : 0.0f;
 
             this->parent_->led_driver(this->pin_);
             this->turn_off();
