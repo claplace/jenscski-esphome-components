@@ -1,26 +1,60 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome import pins
-from esphome.components import i2c
+from esphome.components import i2c, number
 from esphome.const import (
     CONF_ID,
+    CONF_INITIAL_VALUE,
     CONF_INPUT,
+    CONF_NAME,
     CONF_NUMBER,
     CONF_MODE,
     CONF_INVERTED,
     CONF_OUTPUT,
+    CONF_RESTORE_VALUE,
 )
 
 CONF_AW9523 = "aw9523"
 CONF_LATCH_INPUTS = "latch_inputs"
+CONF_MAX_TOTAL_CURRENT = "max_total_current"
+CONF_MAX_RATIO = "max_ratio"
 
 DEPENDENCIES = ["i2c"]
+AUTO_LOAD = ["number"]
 MULTI_CONF = True
 
 aw9523_ns = cg.esphome_ns.namespace("aw9523")
 
 AW9523Component = aw9523_ns.class_("AW9523Component", cg.Component, i2c.I2CDevice)
 AW9523GPIOPin = aw9523_ns.class_("AW9523GPIOPin", cg.GPIOPin)
+AW9523RatioNumber = aw9523_ns.class_("AW9523RatioNumber", number.Number, cg.Component)
+
+# A block creates a Home Assistant number. A bare percentage stays a fixed
+# ratio and must not run number_schema: that schema always declares an ID.
+_MAX_RATIO_NUMBER_SCHEMA = number.number_schema(
+    AW9523RatioNumber,
+    unit_of_measurement="%",
+    icon="mdi:percent",
+    entity_category="config",
+).extend(
+    {
+        cv.Optional(CONF_INITIAL_VALUE, default=1.0): cv.percentage,
+        cv.Optional(CONF_RESTORE_VALUE, default=True): cv.boolean,
+    }
+)
+
+
+def _validate_max_ratio(value):
+    if isinstance(value, dict):
+        validated = _MAX_RATIO_NUMBER_SCHEMA(value)
+        if CONF_NAME not in validated:
+            raise cv.Invalid(
+                "name is required to expose max_ratio in Home Assistant. "
+                "Use a percentage such as 80% for a fixed ratio."
+            )
+        return validated
+    return cv.percentage(value)
+
 
 CONFIG_SCHEMA = (
     cv.Schema(
@@ -28,6 +62,11 @@ CONFIG_SCHEMA = (
             cv.Required(CONF_ID): cv.declare_id(AW9523Component),
             cv.Optional("divider", default=0): cv.int_range(min=0, max=3),
             cv.Optional(CONF_LATCH_INPUTS, default=True): cv.boolean,
+            cv.Optional(CONF_MAX_TOTAL_CURRENT): cv.All(
+                cv.float_with_unit("current", "(mA)", optional_unit=True),
+                cv.float_range(min=0.001, max=1000),
+            ),
+            cv.Optional(CONF_MAX_RATIO): _validate_max_ratio,
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -40,6 +79,22 @@ async def to_code(config):
     await i2c.register_i2c_device(var, config)
     cg.add(var.set_divider(config["divider"]))
     cg.add(var.set_latch_inputs(config[CONF_LATCH_INPUTS]))
+    if CONF_MAX_TOTAL_CURRENT in config:
+        cg.add(var.set_max_total_current(config[CONF_MAX_TOTAL_CURRENT]))
+    if CONF_MAX_RATIO in config:
+        ratio_conf = config[CONF_MAX_RATIO]
+        if isinstance(ratio_conf, dict):
+            ratio = cg.new_Pvariable(ratio_conf[CONF_ID])
+            await cg.register_component(ratio, ratio_conf)
+            await number.register_number(
+                ratio, ratio_conf, min_value=0.0, max_value=100.0, step=1.0
+            )
+            cg.add(ratio.set_parent(var))
+            cg.add(ratio.set_initial_value(ratio_conf[CONF_INITIAL_VALUE] * 100.0))
+            cg.add(ratio.set_restore_value(ratio_conf[CONF_RESTORE_VALUE]))
+            cg.add(var.set_has_ratio_number(True))
+        else:
+            cg.add(var.set_max_ratio(ratio_conf))
     return var
 
 def validate_mode(value):

@@ -11,19 +11,27 @@ namespace esphome
 
         void AW9523FloatOutputChannel::write_state(float state)
         {
-            // set_level() has already applied inversion. Scale the logical level
-            // first, then reapply inversion, matching the old max_power_ order.
+            // set_level() has already applied inversion. Keep the logical level.
             if (this->is_inverted())
                 state = 1.0f - state;
-            state *= this->current_scale_;
+            this->requested_level_ = clamp(state, 0.0f, 1.0f);
+            if (this->current_ready_)
+                this->parent_->update_led_currents();
+        }
+
+        uint8_t AW9523FloatOutputChannel::duty_for(float global_scale) const
+        {
+            float level = this->requested_level_ * this->current_scale_ * global_scale;
             if (this->is_inverted())
-                state = 1.0f - state;
-            state = clamp(state, 0.0f, 1.0f);
+                level = 1.0f - level;
+            level = clamp(level, 0.0f, 1.0f);
 
-            const float duty_rounded = roundf(state * 0xff);
-            auto duty = static_cast<uint8_t>(duty_rounded);
-
-            this->parent_->set_pin_value(this->pin_, duty);
+            float duty = roundf(level * 255.0f);
+            if (duty < 0.0f)
+                duty = 0.0f;
+            else if (duty > 255.0f)
+                duty = 255.0f;
+            return static_cast<uint8_t>(duty);
         }
 
         void AW9523FloatOutputChannel::setup()
@@ -39,6 +47,7 @@ namespace esphome
             this->current_scale_ = chip_max > 0.0f ? this->max_current_ / chip_max : 0.0f;
 
             this->parent_->led_driver(this->pin_);
+            this->current_ready_ = true;
             this->turn_off();
         }
 

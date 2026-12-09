@@ -1,5 +1,9 @@
 #include "aw9523.h"
+#include "output/aw9523_float_output.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
+
+#include <cmath>
 
 template <class T>
 inline std::string format_binary(T x)
@@ -76,6 +80,18 @@ namespace esphome
             LOG_I2C_DEVICE(this)
             ESP_LOGCONFIG(TAG, "  Divider: %d", this->divider_);
             ESP_LOGCONFIG(TAG, "  Max current: %.2f", this->get_max_current());
+            if (this->has_max_total_current_)
+            {
+                ESP_LOGCONFIG(TAG, "  Max total current: %.2f mA", this->max_total_current_);
+            }
+            if (this->has_max_ratio_)
+            {
+                ESP_LOGCONFIG(TAG, "  Max ratio: %.0f%%", this->max_ratio_ * 100.0f);
+            }
+            else if (this->has_ratio_number_)
+            {
+                ESP_LOGCONFIG(TAG, "  Max ratio: Home Assistant number");
+            }
 
             ESP_LOGCONFIG(TAG, "GCR  %s", format_binary((uint8_t)this->reg(AW9523_REG_GCR)).c_str());
 
@@ -95,6 +111,52 @@ namespace esphome
         float AW9523Component::get_max_current()
         {
             return (37.0 / 4) * (4 - this->divider_);
+        }
+
+        void AW9523Component::set_max_ratio(float max_ratio)
+        {
+            this->max_ratio_ = clamp(max_ratio, 0.0f, 1.0f);
+            this->has_max_ratio_ = true;
+            this->update_led_currents();
+        }
+
+        void AW9523Component::update_led_currents()
+        {
+            const float max_ratio = clamp(this->max_ratio_, 0.0f, 1.0f);
+            float requested = 0.0f;
+            for (auto *channel : this->channels_)
+            {
+                if (!channel->is_current_ready())
+                    continue;
+                requested += channel->get_requested_level() * channel->get_channel_max_current() * max_ratio;
+            }
+
+            float budget = 1.0f;
+            if (this->has_max_total_current_ && requested > this->max_total_current_ && requested > 0.0f)
+            {
+                budget = this->max_total_current_ / requested;
+            }
+            if (fabsf(budget - this->last_budget_ratio_) > 0.01f)
+            {
+                if (budget < 0.999f)
+                {
+                    ESP_LOGD(TAG, "LED current %.2f mA over %.2f mA after max ratio %.0f%%, scale %.3f",
+                             requested, this->max_total_current_, max_ratio * 100.0f, budget);
+                }
+                this->last_budget_ratio_ = budget;
+            }
+
+            const float global_scale = max_ratio * budget;
+            for (auto *channel : this->channels_)
+            {
+                if (!channel->is_current_ready())
+                    continue;
+                const uint8_t duty = channel->duty_for(global_scale);
+                if (channel->has_last_duty() && channel->get_last_duty() == duty)
+                    continue;
+                this->set_pin_value(channel->get_pin(), duty);
+                channel->set_last_duty(duty);
+            }
         }
 
         void AW9523Component::set_divider(uint8_t divider)
